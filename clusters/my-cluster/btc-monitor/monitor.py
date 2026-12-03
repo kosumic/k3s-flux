@@ -17,6 +17,7 @@ DATABASE = "/data/btc.sqlite"
 READY = Path("/tmp/last-poll")
 TRADES = "https://api.kraken.com/0/public/Trades?pair=XBTUSD"
 STEP = 500
+DEBOUNCE_SECONDS = 30
 
 
 def initialize(db):
@@ -28,6 +29,10 @@ def initialize(db):
         CREATE TABLE IF NOT EXISTS outbox (
             id INTEGER PRIMARY KEY, trade_id INTEGER, level INTEGER,
             direction TEXT, price TEXT, traded_at REAL
+        );
+        CREATE TABLE IF NOT EXISTS pending_crossings (
+            level INTEGER NOT NULL UNIQUE, direction TEXT NOT NULL,
+            trade_id INTEGER NOT NULL, price TEXT NOT NULL, traded_at REAL NOT NULL
         );
     """)
 
@@ -45,6 +50,14 @@ def record(db, checkpoint, trades, cursor):
         for price, _, traded_at, _, _, _, trade_id in trades:
             if trade_id <= last_id:
                 continue
+            # The last trade price held until this trade, even if this one reverses it.
+            cutoff = traded_at - DEBOUNCE_SECONDS
+            db.execute("""
+                INSERT INTO outbox (trade_id, level, direction, price, traded_at)
+                SELECT trade_id, level, direction, price, traded_at FROM pending_crossings
+                WHERE traded_at <= ? ORDER BY traded_at, rowid
+            """, (cutoff,))
+            db.execute("DELETE FROM pending_crossings WHERE traded_at <= ?", (cutoff,))
             band = int(Decimal(price) // STEP)
             if previous is not None:
                 old_band = int(Decimal(previous) // STEP)
@@ -55,8 +68,15 @@ def record(db, checkpoint, trades, cursor):
                     levels = range(old_band, band, -1)
                     direction = "down"
                 for index in levels:
-                    db.execute("INSERT INTO outbox VALUES (NULL, ?, ?, ?, ?, ?)",
-                               (trade_id, index * STEP, direction, price, traded_at))
+                    level = index * STEP
+                    # Recrossing an unconfirmed level restores its original side.
+                    cancelled = db.execute("DELETE FROM pending_crossings WHERE level = ?",
+                                           (level,)).rowcount
+                    if not cancelled:
+                        db.execute("""
+                            INSERT INTO pending_crossings (level, direction, trade_id, price, traded_at)
+                            VALUES (?, ?, ?, ?, ?)
+                        """, (level, direction, trade_id, price, traded_at))
             previous, last_id = price, trade_id
 
         db.execute("INSERT OR REPLACE INTO checkpoint VALUES (1, ?, ?, ?)",
