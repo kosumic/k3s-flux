@@ -1,0 +1,65 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: btc-monitor
+  namespace: monitoring
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: btc-monitor
+  template:
+    metadata:
+      labels:
+        app: btc-monitor
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: monitor
+          image: ghcr.io/astral-sh/uv:python3.13-alpine@sha256:084debe4fb88a83116f69e47cff3e6d1d9c73c69ce6f8a3ea50e2e4096ee0876
+          command: [uv, run, --offline, --no-project, python, /app/monitor.py]
+          envFrom:
+            - secretRef:
+                name: smtp-credentials
+            - configMapRef:
+                name: btc-alert-recipient
+          env:
+            - name: UV_CACHE_DIR
+              value: /tmp/uv
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 96Mi
+          readinessProbe:
+            exec:
+              command: [sh, -ec, 'test -n "$(find /tmp/last-poll -mmin -1)"']
+            periodSeconds: 10
+          volumeMounts:
+            - {name: code, mountPath: /app, readOnly: true}
+            - {name: state, mountPath: /data}
+            - {name: temp, mountPath: /tmp}
+      volumes:
+        - name: code
+          configMap:
+            name: btc-monitor-code
+        - name: state
+          persistentVolumeClaim:
+            claimName: btc-monitor-state
+        - name: temp
+          emptyDir: {}

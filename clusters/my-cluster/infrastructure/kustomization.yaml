@@ -4,3 +4,4 @@ resources:
   - cnpg-operator.yaml
   - cnpg-clusters.yaml
   - authentik.yaml
+  - btc-monitor.yaml
